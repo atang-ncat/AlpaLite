@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data (too large for git)
+data/
+datasets/
+*.hdf5
+*.h5
+*.parquet
+
+# Model weights & checkpoints
+checkpoints/
+outputs/
+runs/
+wandb/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+*.safetensors
+*.bin
+
+# Logs
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+*.key

@@ -1,0 +1,71 @@
+# LoRA Fine-Tuning Configuration for Alpamayo-R1 Teacher Adaptation
+
+# Model
+model:
+  name: "nvidia/Alpamayo-R1-10B"
+  cache_dir: null  # Uses default HF cache
+
+# LoRA Configuration
+lora:
+  rank: 32
+  alpha: 64
+  dropout: 0.05
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+  bias: "none"
+  task_type: "CAUSAL_LM"
+
+# Quantization (QLoRA)
+quantization:
+  enabled: false  # Set to true if VRAM is tight
+  bits: 4
+  quant_type: "nf4"
+  compute_dtype: "bfloat16"
+
+# Input Adapter
+input_adapter:
+  mode: "replicate"  # Start with replicate, try crop_shift if needed
+  image_size: [1080, 1920]  # Will be downsampled to 320x576 by model
+
+# Training
+training:
+  output_dir: "checkpoints/teacher"
+  num_epochs: 10
+  batch_size: 2
+  gradient_accumulation_steps: 16
+  learning_rate: 2.0e-4
+  lr_scheduler: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  fp16: false
+  bf16: true
+  seed: 42
+  save_strategy: "epoch"
+  evaluation_strategy: "epoch"
+  logging_steps: 10
+
+# DeepSpeed
+deepspeed:
+  enabled: true
+  config: "ds_config_zero2.json"
+
+# Dataset
+dataset:
+  train_dir: "data/indoor_driving/train"
+  val_dir: "data/indoor_driving/val"
+  format: "alpamayo"  # Custom format compatible with Alpamayo
+  num_workers: 4
+  pin_memory: true
+
+# Wandb logging
+wandb:
+  enabled: true
+  project: "alpalite-teacher"
+  name: null  # Auto-generated

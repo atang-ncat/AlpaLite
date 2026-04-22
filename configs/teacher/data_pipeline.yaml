@@ -1,0 +1,22 @@
+# Data pipeline configuration
+
+camera:
+  resolution: [720, 1280]  # H, W
+  fps: 30
+  format: "rgb"
+
+recording:
+  sample_rate_hz: 10  # Save at 10Hz (matching Alpamayo expectation)
+  output_dir: "data/indoor_driving"
+  image_format: "jpg"
+  image_quality: 95
+
+egomotion:
+  wheel_base: 0.3  # meters — ADJUST TO YOUR ROBOT
+  wheel_radius: 0.05  # meters — ADJUST TO YOUR ROBOT
+  use_imu: true
+  imu_topic: "/imu/data"  # ROS topic if using ROS
+
+labeling:
+  auto_label_recovery: true  # Detect recovery maneuvers by steering change rate
+  recovery_steering_threshold: 0.3  # rad/s change rate to flag as recovery

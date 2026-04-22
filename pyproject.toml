@@ -1,0 +1,77 @@
+[project]
+name = "alpalite"
+version = "0.1.0"
+description = "Distilling NVIDIA Alpamayo-R1 for Real-Time Indoor Robotics on Jetson AGX Orin"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "A. Tang"},
+]
+
+dependencies = [
+    "torch>=2.1.0",
+    "torchvision>=0.16.0",
+    "transformers>=4.57.1",
+    "peft>=0.7.0",
+    "accelerate>=0.25.0",
+    "datasets>=2.16.0",
+    "safetensors>=0.4.0",
+    "huggingface-hub>=0.20.0",
+    "numpy>=1.24.0",
+    "scipy>=1.11.0",
+    "opencv-python>=4.8.0",
+    "Pillow>=10.0.0",
+    "pyyaml>=6.0",
+    "tqdm>=4.66.0",
+    "wandb>=0.16.0",
+    "matplotlib>=3.8.0",
+]
+
+[project.optional-dependencies]
+# Phase 1: Teacher adaptation
+teacher = [
+    "deepspeed>=0.17.4",
+    "bitsandbytes>=0.41.0",
+    "flash-attn>=2.5.0",
+]
+
+# Phase 2: Distillation  
+distillation = [
+    "einops>=0.7.0",
+    "timm>=0.9.0",
+]
+
+# Phase 3: Deployment (install on Orin)
+deployment = [
+    "onnx>=1.15.0",
+    "onnxruntime-gpu>=1.16.0",
+]
+
+# Development tools
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+    "ruff>=0.1.0",
+    "pre-commit>=3.5.0",
+    "jupyter>=1.0.0",
+    "ipywidgets>=8.1.0",
+]
+
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

@@ -1,0 +1,15 @@
+# TensorRT export configuration
+
+export:
+  format: "onnx"  # onnx, then tensorrt
+  opset_version: 17
+  dynamic_axes:
+    input_image: [0]  # batch dimension
+
+tensorrt:
+  precision: "int8"  # fp32, fp16, int8
+  calibration_images: 1000
+  calibration_dir: "data/calibration"
+  workspace_size_gb: 4
+  max_batch_size: 1
+  use_dla: false  # Enable DLA on Orin for vision encoder
