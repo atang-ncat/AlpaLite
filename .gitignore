@@ -12,6 +12,9 @@ build/
 .venv/
 venv/
 env/
+.ar1_venv/
+ar1_venv/
+*_venv/
 
 # IDE
 .vscode/
@@ -29,6 +32,13 @@ datasets/
 *.hdf5
 *.h5
 *.parquet
+
+# AlpaLite dataset (images + rosbags are too large)
+alpalite-dataset/rosbags/
+alpalite-dataset/indoor_driving/
+
+# Upstream model repos (cloned, not ours)
+alpamayo-upstream/
 
 # Model weights & checkpoints
 checkpoints/
