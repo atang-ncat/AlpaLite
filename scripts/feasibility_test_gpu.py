@@ -130,20 +130,11 @@ def main():
     model_inputs = helper.to_device(model_inputs, device)
 
     torch.cuda.manual_seed_all(42)
-    # Try enabling cuDNN — was failing with cu128 build due to driver mismatch.
-    # With cu126 build it should match the system driver 550 (CUDA 12.4 compat).
-    try:
-        torch.backends.cudnn.enabled = True
-        # Warmup cuDNN
-        _ = torch.nn.functional.conv2d(
-            torch.zeros(1, 3, 4, 4, device=device, dtype=torch.bfloat16),
-            torch.zeros(1, 3, 3, 3, device=device, dtype=torch.bfloat16),
-            padding=1,
-        )
-        print("  ✓ cuDNN enabled and working")
-    except RuntimeError:
-        torch.backends.cudnn.enabled = False
-        print("  cuDNN disabled (driver compat workaround)")
+    # cuDNN is enabled by default. The earlier CUDNN_STATUS_NOT_INITIALIZED
+    # error was caused by nvidia-cudnn-cu12==9.19.x (needs driver ≥560)
+    # overriding the compatible 9.10.2 bundled with torch 2.8.
+    # Fixed permanently by pinning nvidia-cudnn-cu12<9.11 in pyproject.toml.
+    print(f"  cuDNN: v{torch.backends.cudnn.version()}, enabled={torch.backends.cudnn.enabled}")
     t_start = time.time()
 
     try:

@@ -10,9 +10,17 @@ authors = [
 ]
 
 dependencies = [
-    "torch>=2.1.0",
-    "torchvision>=0.16.0",
-    "transformers>=4.57.1",
+    # Torch/torchvision are installed from PyTorch's cu128 index; see README.
+    # Keep an upper bound so `pip install -U` can't silently pull a torch
+    # that bundles an incompatible cuDNN for driver 550 (CUDA 12.4).
+    "torch>=2.8.0,<2.11",
+    "torchvision>=0.23.0,<0.26",
+    # Alpamayo-R1 / Qwen3-VL was added in transformers 4.57.
+    "transformers==4.57.1",
+    # Guardrail: cuDNN >= 9.11 (e.g. 9.19.x) requires driver >= 560 on Ada
+    # and causes CUDNN_STATUS_NOT_INITIALIZED on driver 550. Pin below 9.11
+    # to keep the wheel-bundled 9.10.2.x that ships with torch 2.8/2.9/2.10.
+    "nvidia-cudnn-cu12<9.11 ; platform_system == 'Linux' and platform_machine == 'x86_64'",
     "peft>=0.7.0",
     "accelerate>=0.25.0",
     "datasets>=2.16.0",
@@ -60,7 +68,7 @@ dev = [
 
 [build-system]
 requires = ["setuptools>=68.0", "wheel"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
