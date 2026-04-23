@@ -82,10 +82,19 @@ def main():
     from alpamayo_r1 import helper
 
     try:
+        # Check for flash-attn availability
+        try:
+            import flash_attn
+            print(f"  Using flash-attn {flash_attn.__version__}")
+        except ImportError:
+            print("  flash-attn not found — attention will be slower")
+
+        # Load model without attn_implementation kwarg (HF validates it
+        # against the model class, which doesn't register FA2 support).
+        # The Qwen3VL backbone picks up flash-attn automatically when available.
         model = AlpamayoR1.from_pretrained(
             args.model,
             dtype=torch.bfloat16,
-            attn_implementation="eager",  # flash-attn or eager; SDPA not supported
         ).to(device)
         t_load = time.time() - t_start
         print(f"  ✓ Model loaded in {t_load:.1f}s")
@@ -121,10 +130,20 @@ def main():
     model_inputs = helper.to_device(model_inputs, device)
 
     torch.cuda.manual_seed_all(42)
-    # Disable cuDNN due to CUDNN_STATUS_NOT_INITIALIZED error with
-    # driver 550 + CUDA 12.8 + cuDNN 9.19. Falls back to CUDA kernels.
-    torch.backends.cudnn.enabled = False
-    print("  cuDNN disabled (driver compat workaround)")
+    # Try enabling cuDNN — was failing with cu128 build due to driver mismatch.
+    # With cu126 build it should match the system driver 550 (CUDA 12.4 compat).
+    try:
+        torch.backends.cudnn.enabled = True
+        # Warmup cuDNN
+        _ = torch.nn.functional.conv2d(
+            torch.zeros(1, 3, 4, 4, device=device, dtype=torch.bfloat16),
+            torch.zeros(1, 3, 3, 3, device=device, dtype=torch.bfloat16),
+            padding=1,
+        )
+        print("  ✓ cuDNN enabled and working")
+    except RuntimeError:
+        torch.backends.cudnn.enabled = False
+        print("  cuDNN disabled (driver compat workaround)")
     t_start = time.time()
 
     try:
@@ -204,7 +223,7 @@ def main():
     # Memory usage
     if torch.cuda.is_available():
         mem_used = torch.cuda.max_memory_allocated(device) / 1e9
-        mem_total = torch.cuda.get_device_properties(args.gpu).total_mem / 1e9
+        mem_total = torch.cuda.get_device_properties(args.gpu).total_memory / 1e9
         print(f"\n  GPU memory: {mem_used:.1f} / {mem_total:.1f} GB used")
 
 
