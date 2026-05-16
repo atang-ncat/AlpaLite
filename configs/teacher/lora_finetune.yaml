@@ -1,11 +1,14 @@
 # LoRA Fine-Tuning Configuration for Alpamayo-R1 Teacher Adaptation
+# Phase 1 of the AlpaLite pipeline. See docs/ARCHITECTURE.md.
 
 # Model
 model:
   name: "nvidia/Alpamayo-R1-10B"
-  cache_dir: null  # Uses default HF cache
+  vlm_name: "Qwen/Qwen3-VL-8B-Instruct"
 
-# LoRA Configuration
+# LoRA adapters are attached only to the Qwen3-VL language-model tower.
+# The vision encoder, trajectory tokenizer, diffusion head, expert decoder,
+# action-in/out projections, and all other base weights stay frozen.
 lora:
   rank: 32
   alpha: 64
@@ -18,54 +21,50 @@ lora:
     - "gate_proj"
     - "up_proj"
     - "down_proj"
-  bias: "none"
-  task_type: "CAUSAL_LM"
 
-# Quantization (QLoRA)
-quantization:
-  enabled: false  # Set to true if VRAM is tight
-  bits: 4
-  quant_type: "nf4"
-  compute_dtype: "bfloat16"
-
-# Input Adapter
-input_adapter:
-  mode: "replicate"  # Start with replicate, try crop_shift if needed
-  image_size: [1080, 1920]  # Will be downsampled to 320x576 by model
+# Trajectory-only supervision (label_components=["traj_future"]). Chain-of-
+# causation reasoning text is deferred to Phase 2 distillation, per the
+# architecture doc.
 
 # Training
 training:
   output_dir: "checkpoints/teacher"
-  num_epochs: 10
-  batch_size: 2
+  num_epochs: 3
+  batch_size: 1
   gradient_accumulation_steps: 16
   learning_rate: 2.0e-4
   lr_scheduler: "cosine"
   warmup_ratio: 0.05
   weight_decay: 0.01
   max_grad_norm: 1.0
-  fp16: false
   bf16: true
   seed: 42
-  save_strategy: "epoch"
-  evaluation_strategy: "epoch"
+  save_strategy: "steps"
+  save_steps: 500
+  # null = keep all checkpoints (omit or set int to cap and delete oldest)
+  save_total_limit: null
+  evaluation_strategy: "steps"
+  eval_steps: 500
   logging_steps: 10
+  gradient_checkpointing: true
 
-# DeepSpeed
+# DeepSpeed (ZeRO-2 for memory efficiency across 4× RTX 6000 Ada)
 deepspeed:
   enabled: true
-  config: "ds_config_zero2.json"
+  config: "configs/teacher/deepspeed/zero2.json"
 
 # Dataset
 dataset:
-  train_dir: "data/indoor_driving/train"
-  val_dir: "data/indoor_driving/val"
-  format: "alpamayo"  # Custom format compatible with Alpamayo
-  num_workers: 4
+  train_dir: "alpalite-dataset/indoor_driving/train"
+  val_dir: "alpalite-dataset/indoor_driving/val"
+  num_workers: 2
   pin_memory: true
+  # Cap val during training to keep evaluations bounded; full val is run by
+  # scripts/evaluate_teacher.py (Phase 1g) after training.
+  max_val_samples: 200
 
-# Wandb logging
+# Wandb logging (optional)
 wandb:
-  enabled: true
+  enabled: false
   project: "alpalite-teacher"
-  name: null  # Auto-generated
+  name: null

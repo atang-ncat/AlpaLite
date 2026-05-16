@@ -1,0 +1,58 @@
+# Teacher retrain: higher-rank LoRA + 5 epochs + pseudo multi-view crops.
+# Fresh train from base Alpamayo (do not resume from checkpoint-500/825).
+# See conversation: ~2430 steps @ ~58 s/step → ~39 h on 4× GPU.
+
+model:
+  name: "nvidia/Alpamayo-R1-10B"
+  vlm_name: "Qwen/Qwen3-VL-8B-Instruct"
+
+lora:
+  rank: 64
+  alpha: 128
+  dropout: 0.03
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+training:
+  output_dir: "checkpoints/teacher_r64_e5"
+  num_epochs: 5
+  batch_size: 1
+  gradient_accumulation_steps: 16
+  learning_rate: 2.0e-4
+  lr_scheduler: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  bf16: true
+  seed: 42
+  save_strategy: "steps"
+  save_steps: 400
+  # null = keep all checkpoints (omit or set int to cap and delete oldest)
+  save_total_limit: null
+  evaluation_strategy: "steps"
+  eval_steps: 400
+  logging_steps: 10
+  gradient_checkpointing: true
+
+deepspeed:
+  enabled: true
+  config: "configs/teacher/deepspeed/zero2.json"
+
+dataset:
+  train_dir: "alpalite-dataset/indoor_driving/train"
+  val_dir: "alpalite-dataset/indoor_driving/val"
+  num_workers: 2
+  pin_memory: true
+  max_val_samples: 200
+  pseudo_multiview: true
+
+wandb:
+  enabled: false
+  project: "alpalite-teacher"
+  name: null

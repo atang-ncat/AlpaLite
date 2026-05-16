@@ -39,6 +39,7 @@ alpalite-dataset/indoor_driving/
 
 # Upstream model repos (cloned, not ours)
 alpamayo-upstream/
+other_turbovla/
 
 # Model weights & checkpoints
 checkpoints/
