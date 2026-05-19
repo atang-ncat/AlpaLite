@@ -41,7 +41,10 @@ alpalite-dataset/indoor_driving/
 alpamayo-upstream/
 other_turbovla/
 
-# Model weights & checkpoints
+# Model weights & checkpoints — broad ignore with explicit allow-list for
+# the deployable artifacts we track via Git LFS. Anything not in the
+# allow-list stays local-only (intermediate checkpoints, optimizer states,
+# old training runs, sharded teacher targets).
 checkpoints/
 outputs/
 runs/
@@ -53,8 +56,48 @@ wandb/
 *.trt
 *.safetensors
 *.bin
+*.npz
 
-# Logs
+# Allow: the single best student checkpoint (model.pt + config) for clone-and-go
+!checkpoints/
+!checkpoints/student_v1/
+!checkpoints/student_v1/eval_history.jsonl
+!checkpoints/student_v1/checkpoint-6000/
+!checkpoints/student_v1/checkpoint-6000/model.pt
+!checkpoints/student_v1/checkpoint-6000/config.json
+!checkpoints/student_v1/checkpoint-6000/trainer_state.json
+
+# Re-ignore: all OTHER student checkpoint-* dirs (intermediates from training)
+checkpoints/student_v1/checkpoint-1/
+checkpoints/student_v1/checkpoint-1000/
+checkpoints/student_v1/checkpoint-2000/
+checkpoints/student_v1/checkpoint-3000/
+checkpoints/student_v1/checkpoint-4000/
+checkpoints/student_v1/checkpoint-5000/
+checkpoints/student_v1/checkpoint-7000/
+checkpoints/student_v1/checkpoint-8000/
+checkpoints/student_v1/checkpoint-9000/
+checkpoints/student_v1/checkpoint-10000/
+checkpoints/student_v1/checkpoint-11000/
+checkpoints/student_v1/checkpoint-12000/
+checkpoints/student_v1/checkpoint-13000/
+checkpoints/student_v1/checkpoint-14000/
+checkpoints/student_v1/checkpoint-14550/
+
+# Re-ignore: teacher LoRA training output and pre-final teacher runs
+checkpoints/teacher/
+checkpoints/teacher_smoke/
+checkpoints/teacher_r64_e5/
+checkpoints/teacher_r64_e5_smoke/
+
+# Allow: the cached teacher val predictions (16 MB, used by the comparison script)
+!checkpoints/teacher_r64_e5_targets/
+!checkpoints/teacher_r64_e5_targets/val.npz
+
+# Allow: the exported ONNX (LFS) — overrides the *.onnx rule above
+!deploy/jetson/*.onnx
+
+# Logs (training stdout, tqdm) stay local
 logs/
 *.log
 

@@ -65,8 +65,18 @@ AlpaLite/
 │   ├── distillation/     # Phase 2: Knowledge distillation
 │   ├── deployment/       # Phase 3: Orin deployment
 │   └── utils/            # Shared utilities
+├── checkpoints/          # Model weights (Git LFS — best student + teacher targets only)
+├── deploy/jetson/        # Self-contained Jetson AGX Orin deploy bundle (ONNX, TRT scripts)
+├── results/              # Curated, version-controlled eval JSONs (val ADE/FDE per phase)
 └── tests/                # Unit tests
 ```
+
+> **Note on weights:** the deployed student model (`checkpoints/student_v1/checkpoint-6000/model.pt`),
+> the ONNX (`deploy/jetson/student_v1_checkpoint-6000.onnx`), and the cached teacher val
+> predictions (`checkpoints/teacher_r64_e5_targets/val.npz`) are stored via **Git LFS** so a
+> fresh clone is immediately usable on the Jetson. Install `git-lfs` before cloning:
+> `sudo apt install git-lfs && git lfs install`. Intermediate training checkpoints and the
+> 143 MB `train.npz` are not in the repo (regenerable from `scripts/`).
 
 ## Quick Start
 
