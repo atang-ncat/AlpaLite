@@ -1,0 +1,23 @@
+# Jetson AGX Orin (ARM64) dependencies for the AlpaLite student runtime.
+#
+# JetPack 6.0+ already ships TensorRT, CUDA, cuDNN, and a system PyCUDA.
+# These extra packages are needed only if you want to run the Python demo
+# (infer_demo.py) — production deployment via TRT engine + a C++ runtime
+# does NOT require any of these.
+#
+# Install in a venv so they don't conflict with system packages:
+#   python3 -m venv ~/alpalite-venv
+#   source ~/alpalite-venv/bin/activate
+#   pip install -r requirements_jetson.txt
+
+# Tiny utilities used by infer_demo.py
+numpy>=1.24,<2.0
+opencv-python>=4.8           # ARM wheel available for JetPack 6.0 (Python 3.10+)
+
+# Pick ONE of the two depending on which backend you intend to run
+# locally on the Orin (for debugging — production uses TRT directly):
+#   - onnxruntime: pure ONNX, slowest but always works
+#   - none:        skip if you're only running TRT via the C++ runtime
+# Note: onnxruntime-gpu wheels are NOT published for aarch64; you'd have
+# to build from source or use the CPU wheel.
+onnxruntime>=1.17            # CPU-only on ARM unless you build a GPU wheel
