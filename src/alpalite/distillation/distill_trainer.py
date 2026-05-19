@@ -19,8 +19,12 @@ Losses (configurable via `StudentConfig`):
     Phase 1g observation that the teacher (and base) ≈ identical there.
 
 Optimizer: AdamW (cosine schedule + warmup). Mixed precision: bf16
-autocast (no GradScaler needed). Single-GPU training is the default;
-multi-GPU is handled by torch.distributed if launched via torchrun.
+autocast (no GradScaler needed).
+
+Parallelism: single-GPU by default. If launched under torchrun
+(``RANK``/``WORLD_SIZE``/``LOCAL_RANK`` set in env), the trainer wraps
+the model in ``DistributedDataParallel`` and uses ``DistributedSampler``
+for the train loader. Rank 0 owns printing, evaluation, and checkpoints.
 
 Eval: every `cfg.eval_steps`, runs the student over the val set and
 computes ADE/FDE via `alpalite.eval.metrics` so numbers are directly
@@ -31,15 +35,18 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from scipy.optimize import linear_sum_assignment
-from torch.utils.data import DataLoader
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader, DistributedSampler
 
 from alpalite.distillation.dataset import StudentDataset, student_collate
 from alpalite.distillation.student_model import (
@@ -51,6 +58,30 @@ from alpalite.eval.metrics import (
     aggregate_dataset_metrics,
     compute_sample_metrics,
 )
+
+
+# ─── distributed helpers ────────────────────────────────────────────────
+
+
+def is_ddp() -> bool:
+    """True iff launched under torchrun (i.e. WORLD_SIZE > 1)."""
+    return int(os.environ.get("WORLD_SIZE", "1")) > 1
+
+
+def get_rank() -> int:
+    return int(os.environ.get("RANK", "0"))
+
+
+def get_world_size() -> int:
+    return int(os.environ.get("WORLD_SIZE", "1"))
+
+
+def get_local_rank() -> int:
+    return int(os.environ.get("LOCAL_RANK", "0"))
+
+
+def is_main_process() -> bool:
+    return get_rank() == 0
 
 
 # ─── losses ─────────────────────────────────────────────────────────────
@@ -123,7 +154,7 @@ def teacher_kd_loss(
 
 
 class StudentTrainer:
-    """Single-GPU bf16 trainer for `AlpaLiteStudent`."""
+    """bf16 trainer for `AlpaLiteStudent`. DDP-aware when launched via torchrun."""
 
     def __init__(
         self,
@@ -135,18 +166,59 @@ class StudentTrainer:
     ) -> None:
         self.cfg = cfg
         self.device = device
-        self.model = model.to(device)
+        self.ddp = is_ddp()
+        self.rank = get_rank()
+        self.world_size = get_world_size()
+        self.is_main = is_main_process()
 
-        self.train_loader = DataLoader(
-            train_ds,
-            batch_size=cfg.per_device_train_batch_size,
-            shuffle=True,
-            num_workers=cfg.dataloader_num_workers,
-            pin_memory=cfg.dataloader_pin_memory,
-            collate_fn=student_collate,
-            drop_last=True,
-            persistent_workers=cfg.dataloader_num_workers > 0,
-        )
+        # Move base model to device first, then wrap. `self.model_unwrapped`
+        # always refers to the underlying AlpaLiteStudent for state-dict /
+        # checkpoint operations; `self.model` is the (possibly-DDP) wrapper
+        # used in the forward pass.
+        self.model_unwrapped = model.to(device)
+        if self.ddp:
+            self.model = DDP(
+                self.model_unwrapped,
+                device_ids=[get_local_rank()],
+                output_device=get_local_rank(),
+                find_unused_parameters=False,
+            )
+        else:
+            self.model = self.model_unwrapped
+
+        if self.ddp:
+            train_sampler = DistributedSampler(
+                train_ds,
+                num_replicas=self.world_size,
+                rank=self.rank,
+                shuffle=True,
+                drop_last=True,
+            )
+            self.train_loader = DataLoader(
+                train_ds,
+                batch_size=cfg.per_device_train_batch_size,
+                sampler=train_sampler,
+                num_workers=cfg.dataloader_num_workers,
+                pin_memory=cfg.dataloader_pin_memory,
+                collate_fn=student_collate,
+                drop_last=True,
+                persistent_workers=cfg.dataloader_num_workers > 0,
+            )
+            self.train_sampler = train_sampler
+        else:
+            self.train_loader = DataLoader(
+                train_ds,
+                batch_size=cfg.per_device_train_batch_size,
+                shuffle=True,
+                num_workers=cfg.dataloader_num_workers,
+                pin_memory=cfg.dataloader_pin_memory,
+                collate_fn=student_collate,
+                drop_last=True,
+                persistent_workers=cfg.dataloader_num_workers > 0,
+            )
+            self.train_sampler = None
+
+        # Eval runs on rank 0 only (val set is small, ~3.4k samples).
         self.val_loader = DataLoader(
             val_ds,
             batch_size=cfg.per_device_eval_batch_size,
@@ -175,7 +247,8 @@ class StudentTrainer:
 
         self.global_step = 0
         self.output_dir = Path(cfg.output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        if self.is_main:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
 
     # ── learning rate schedule ──────────────────────────────────────────
     def _lr_at(self, step: int) -> float:
@@ -233,8 +306,15 @@ class StudentTrainer:
 
     # ── eval ────────────────────────────────────────────────────────────
     @torch.no_grad()
-    def evaluate(self) -> dict[str, dict[str, float]]:
-        self.model.eval()
+    def evaluate(self) -> dict[str, dict[str, float]] | None:
+        """Run val ADE/FDE. Under DDP only rank 0 runs the loop and returns
+        results; other ranks return None and wait on the trailing barrier.
+        """
+        if self.ddp and not self.is_main:
+            dist.barrier()
+            return None
+
+        self.model_unwrapped.eval()
         per_sample: list[dict[str, float]] = []
         horizons_s = (1.0, 2.0, 3.0)
         for batch in self.val_loader:
@@ -244,7 +324,7 @@ class StudentTrainer:
             gt_future = batch["ego_future_xyz"]                      # keep on CPU for metric
 
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.cfg.bf16):
-                out = self.model(
+                out = self.model_unwrapped(
                     image=image,
                     ego_history_xyz=ego_hist_xyz,
                     ego_history_rot=ego_hist_rot,
@@ -256,23 +336,35 @@ class StudentTrainer:
                     pred[b], gt_future[b], horizons_s=horizons_s, dt=self.dt
                 )
                 per_sample.append(m)
-        return aggregate_dataset_metrics(per_sample)
+
+        agg = aggregate_dataset_metrics(per_sample)
+        if self.ddp:
+            dist.barrier()
+        return agg
 
     # ── checkpointing ───────────────────────────────────────────────────
-    def save_checkpoint(self, name: str) -> Path:
+    def save_checkpoint(self, name: str) -> Path | None:
+        """Rank 0 only. Other ranks return None but participate in the barrier."""
+        if self.ddp and not self.is_main:
+            dist.barrier()
+            return None
         ckpt_dir = self.output_dir / name
         ckpt_dir.mkdir(parents=True, exist_ok=True)
-        torch.save(self.model.state_dict(), ckpt_dir / "model.pt")
+        torch.save(self.model_unwrapped.state_dict(), ckpt_dir / "model.pt")
         torch.save(self.optimizer.state_dict(), ckpt_dir / "optimizer.pt")
         with (ckpt_dir / "trainer_state.json").open("w") as f:
             json.dump({"global_step": self.global_step}, f)
         with (ckpt_dir / "config.json").open("w") as f:
             json.dump(asdict(self.cfg), f, indent=2)
+        if self.ddp:
+            dist.barrier()
         return ckpt_dir
 
     def load_checkpoint(self, ckpt_dir: str | Path) -> None:
         ckpt_dir = Path(ckpt_dir)
-        self.model.load_state_dict(torch.load(ckpt_dir / "model.pt", map_location=self.device))
+        self.model_unwrapped.load_state_dict(
+            torch.load(ckpt_dir / "model.pt", map_location=self.device)
+        )
         if (ckpt_dir / "optimizer.pt").exists():
             self.optimizer.load_state_dict(
                 torch.load(ckpt_dir / "optimizer.pt", map_location=self.device)
@@ -283,17 +375,30 @@ class StudentTrainer:
             self.global_step = int(state.get("global_step", 0))
 
     # ── main loop ───────────────────────────────────────────────────────
+    def _log(self, msg: str) -> None:
+        if self.is_main:
+            print(msg)
+
     def train(self, max_steps: int | None = None) -> None:
         cfg = self.cfg
         accum = cfg.gradient_accumulation_steps
         n_train_batches = len(self.train_loader)
-        print(f"Starting training: total_steps={self.total_steps}, "
-              f"warmup={self.warmup_steps}, batches/epoch={n_train_batches}, "
-              f"accum={accum}")
+        effective_bs = (
+            cfg.per_device_train_batch_size * accum * self.world_size
+        )
+        self._log(
+            f"Starting training: total_steps={self.total_steps}, "
+            f"warmup={self.warmup_steps}, batches/epoch={n_train_batches}, "
+            f"accum={accum}, world_size={self.world_size}, "
+            f"per_device_bs={cfg.per_device_train_batch_size}, "
+            f"effective_bs={effective_bs}"
+        )
 
         recent: list[float] = []
         t0 = time.time()
         for epoch in range(cfg.num_train_epochs):
+            if self.train_sampler is not None:
+                self.train_sampler.set_epoch(epoch)
             for batch_i, batch in enumerate(self.train_loader):
                 lr = self._apply_lr(self.global_step)
                 metrics = self._train_step(batch)
@@ -309,7 +414,7 @@ class StudentTrainer:
                     self.optimizer.zero_grad(set_to_none=True)
                     self.global_step += 1
 
-                    if self.global_step % cfg.logging_steps == 0:
+                    if self.is_main and self.global_step % cfg.logging_steps == 0:
                         avg = sum(recent[-cfg.logging_steps * accum:]) / max(
                             1, min(len(recent), cfg.logging_steps * accum)
                         )
@@ -325,37 +430,37 @@ class StudentTrainer:
 
                     if cfg.eval_strategy == "steps" and self.global_step % cfg.eval_steps == 0:
                         agg = self.evaluate()
-                        m_full = agg["min_ade_full"]["mean"]
-                        f_full = agg["min_fde_full"]["mean"]
-                        m_1s = agg["min_ade_h1.0s"]["mean"]
-                        m_3s = agg["min_ade_h3.0s"]["mean"]
-                        print(
-                            f"    eval @ step {self.global_step}: "
-                            f"minADE 1s={m_1s:.3f}  3s={m_3s:.3f}  full={m_full:.3f}  "
-                            f"minFDE full={f_full:.3f}"
-                        )
-                        # Persist eval into the latest checkpoint slot.
-                        eval_log = self.output_dir / "eval_history.jsonl"
-                        with eval_log.open("a") as f:
-                            f.write(
-                                json.dumps(
-                                    {"step": self.global_step, "aggregated": agg}
-                                )
-                                + "\n"
+                        if self.is_main and agg is not None:
+                            m_full = agg["min_ade_full"]["mean"]
+                            f_full = agg["min_fde_full"]["mean"]
+                            m_1s = agg["min_ade_h1.0s"]["mean"]
+                            m_3s = agg["min_ade_h3.0s"]["mean"]
+                            print(
+                                f"    eval @ step {self.global_step}: "
+                                f"minADE 1s={m_1s:.3f}  3s={m_3s:.3f}  full={m_full:.3f}  "
+                                f"minFDE full={f_full:.3f}"
                             )
+                            eval_log = self.output_dir / "eval_history.jsonl"
+                            with eval_log.open("a") as f:
+                                f.write(
+                                    json.dumps(
+                                        {"step": self.global_step, "aggregated": agg}
+                                    )
+                                    + "\n"
+                                )
 
                     if cfg.save_strategy == "steps" and self.global_step % cfg.save_steps == 0:
                         path = self.save_checkpoint(f"checkpoint-{self.global_step}")
-                        print(f"    saved checkpoint -> {path}")
+                        if self.is_main:
+                            print(f"    saved checkpoint -> {path}")
 
                     if max_steps is not None and self.global_step >= max_steps:
-                        print(f"  reached max_steps={max_steps}, stopping.")
+                        self._log(f"  reached max_steps={max_steps}, stopping.")
                         self.save_checkpoint(f"checkpoint-{self.global_step}")
                         return
 
-        # Final checkpoint regardless of save_strategy alignment.
         final_path = self.save_checkpoint(f"checkpoint-{self.global_step}")
-        print(f"\nTraining done. Final checkpoint at {final_path}")
+        self._log(f"\nTraining done. Final checkpoint at {final_path}")
 
 
 # ─── builders ────────────────────────────────────────────────────────────

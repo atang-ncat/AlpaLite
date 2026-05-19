@@ -3,14 +3,17 @@ LoRA-adapted Alpamayo-R1 teacher.
 
 Usage:
 
-    # 1-step smoke (no teacher targets needed; verifies the pipeline)
+    # 1-step single-GPU smoke (no teacher targets needed)
     python scripts/train_student.py \\
         --config configs/distillation/distill.yaml \\
         --smoke
 
-    # Real run (assumes train.npz / val.npz already exist under
-    # cfg.dataset.teacher_targets_dir; see scripts/generate_teacher_targets.py)
+    # Single-GPU full training
     python scripts/train_student.py --config configs/distillation/distill.yaml
+
+    # Multi-GPU DDP (preferred):
+    torchrun --standalone --nproc_per_node=4 \\
+        scripts/train_student.py --config configs/distillation/distill.yaml
 
     # Resume from a saved student checkpoint
     python scripts/train_student.py --config configs/distillation/distill.yaml \\
@@ -20,10 +23,28 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
-from pathlib import Path
 
 import torch
+import torch.distributed as dist
+
+
+def _init_distributed() -> tuple[bool, int, int, int]:
+    """Initialize torch.distributed if launched via torchrun.
+
+    Returns ``(is_ddp, rank, world_size, local_rank)``.
+    """
+    is_ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
+    if not is_ddp:
+        return False, 0, 1, 0
+
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group(backend="nccl")
+    rank = dist.get_rank()
+    world_size = dist.get_world_size()
+    return True, rank, world_size, local_rank
 
 
 def main() -> int:
@@ -38,7 +59,7 @@ def main() -> int:
         "--gpu",
         type=int,
         default=0,
-        help="CUDA device index.",
+        help="CUDA device index (ignored when launched via torchrun).",
     )
     parser.add_argument(
         "--smoke",
@@ -64,11 +85,18 @@ def main() -> int:
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA not available; student training needs a GPU.")
-    if args.gpu >= torch.cuda.device_count():
-        raise RuntimeError(
-            f"--gpu {args.gpu} but only {torch.cuda.device_count()} CUDA devices visible"
-        )
-    device = f"cuda:{args.gpu}"
+
+    is_ddp, rank, world_size, local_rank = _init_distributed()
+    if is_ddp:
+        device = f"cuda:{local_rank}"
+    else:
+        if args.gpu >= torch.cuda.device_count():
+            raise RuntimeError(
+                f"--gpu {args.gpu} but only {torch.cuda.device_count()} CUDA devices visible"
+            )
+        device = f"cuda:{args.gpu}"
+
+    is_main = rank == 0
 
     from alpalite.distillation.distill_trainer import (
         StudentTrainer,
@@ -77,24 +105,22 @@ def main() -> int:
     from alpalite.distillation.student_model import StudentConfig, build_student
 
     cfg = StudentConfig.from_yaml(args.config)
-    print("=" * 70)
-    print("AlpaLite Phase 2 — Student Training")
-    print("=" * 70)
-    print(f"  Config:          {args.config}")
-    print(f"  Output dir:      {cfg.output_dir}")
-    print(f"  Device:          {device}")
-    print(f"  Vision:          {cfg.vision_backbone} (frozen={cfg.vision_freeze})")
-    print(f"  d_model={cfg.d_model}  fusion_layers={cfg.fusion_num_layers}  "
-          f"queries={cfg.num_queries}")
-    print(f"  T_hist={cfg.history_num_steps}  T_future={cfg.traj_num_future_steps}")
-    print(f"  bs={cfg.per_device_train_batch_size}  "
-          f"accum={cfg.gradient_accumulation_steps}  "
-          f"lr={cfg.learning_rate}  epochs={cfg.num_train_epochs}")
+    if is_main:
+        print("=" * 70)
+        print("AlpaLite Phase 2 — Student Training")
+        print("=" * 70)
+        print(f"  Config:          {args.config}")
+        print(f"  Output dir:      {cfg.output_dir}")
+        print(f"  Device:          {device}  (DDP={is_ddp}, world_size={world_size})")
+        print(f"  Vision:          {cfg.vision_backbone} (frozen={cfg.vision_freeze})")
+        print(f"  d_model={cfg.d_model}  fusion_layers={cfg.fusion_num_layers}  "
+              f"queries={cfg.num_queries}")
+        print(f"  T_hist={cfg.history_num_steps}  T_future={cfg.traj_num_future_steps}")
+        print(f"  per_device_bs={cfg.per_device_train_batch_size}  "
+              f"accum={cfg.gradient_accumulation_steps}  "
+              f"lr={cfg.learning_rate}  epochs={cfg.num_train_epochs}")
 
     if args.smoke:
-        # Override config for a one-step smoke run: trivially small loaders,
-        # no teacher targets (we want this to work before targets exist),
-        # frequent logging.
         cfg.dataloader_num_workers = 0
         cfg.eval_steps = 1
         cfg.save_steps = 10**9
@@ -102,35 +128,41 @@ def main() -> int:
         cfg.per_device_train_batch_size = 2
         cfg.per_device_eval_batch_size = 2
         max_steps = 1
-        print("  ** SMOKE MODE ** 1 train step, 1 mini-eval, no checkpoint save.")
+        if is_main:
+            print("  ** SMOKE MODE ** 1 train step, 1 mini-eval, no checkpoint save.")
     else:
         max_steps = args.max_steps
 
     model = build_student(cfg)
-    print(f"  Model:           {model.num_total_parameters() / 1e6:6.2f} M total, "
-          f"{model.num_trainable_parameters() / 1e6:6.2f} M trainable")
+    if is_main:
+        print(f"  Model:           {model.num_total_parameters() / 1e6:6.2f} M total, "
+              f"{model.num_trainable_parameters() / 1e6:6.2f} M trainable")
 
     train_ds, val_ds = build_datasets(cfg)
     if args.smoke:
-        # truncate datasets to the bare minimum
         from torch.utils.data import Subset
 
         train_ds = Subset(train_ds, list(range(4)))
         val_ds = Subset(val_ds, list(range(5)))
-        # Recover the .dt attribute the trainer reads via val_ds; Subset hides it.
         type(val_ds).dt = property(lambda self: self.dataset.dt)
 
-    print(f"  Train samples:   {len(train_ds)}")
-    print(f"  Val samples:     {len(val_ds)}")
-    print()
+    if is_main:
+        print(f"  Train samples:   {len(train_ds)}")
+        print(f"  Val samples:     {len(val_ds)}")
+        print()
 
     trainer = StudentTrainer(cfg, model, train_ds, val_ds, device=device)
     if args.resume_from_checkpoint:
-        print(f"Resuming from {args.resume_from_checkpoint}")
+        if is_main:
+            print(f"Resuming from {args.resume_from_checkpoint}")
         trainer.load_checkpoint(args.resume_from_checkpoint)
-        print(f"  resumed at global_step={trainer.global_step}")
+        if is_main:
+            print(f"  resumed at global_step={trainer.global_step}")
 
     trainer.train(max_steps=max_steps)
+
+    if is_ddp:
+        dist.destroy_process_group()
     return 0
 
 
