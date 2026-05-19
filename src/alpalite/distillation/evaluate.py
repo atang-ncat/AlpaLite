@@ -31,9 +31,11 @@ def load_student_from_checkpoint(
     cfg: StudentConfig, checkpoint_dir: str | Path, device: str
 ) -> AlpaLiteStudent:
     """Build a student from cfg and load saved weights."""
+    from alpalite.distillation.student_model import load_student_checkpoint
+
     model = build_student(cfg)
     state = torch.load(Path(checkpoint_dir) / "model.pt", map_location=device)
-    model.load_state_dict(state)
+    load_student_checkpoint(model, state, strict=True)
     return model.to(device).eval()
 
 

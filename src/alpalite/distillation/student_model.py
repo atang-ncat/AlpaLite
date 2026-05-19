@@ -359,15 +359,16 @@ class AlpaLiteStudent(nn.Module):
             in_dim=hist_in_dim, d_model=cfg.d_model, hidden_dim=cfg.history_hidden_dim
         )
 
-        # Learnable positional embeddings: one set for image tokens (length
-        # inferred at first forward), one for history tokens. We use simple
-        # parametric pos embeddings — DINOv2 already supplies its own
-        # internal pos enc, so this is for the fusion transformer's
-        # positional disambiguation across the concatenated stream.
+        # Learnable positional embeddings for the fusion transformer:
+        # one set for the image patch tokens (eagerly sized from
+        # cfg.image_size & DINOv2 patch=14) and one for the history tokens.
+        # DINOv2 already supplies its own internal pos enc, so this is
+        # only to disambiguate positions across the concatenated stream.
         self.history_pos = nn.Parameter(torch.zeros(1, cfg.history_num_steps, cfg.d_model))
         nn.init.trunc_normal_(self.history_pos, std=0.02)
-        # Image positional embedding sized lazily.
-        self._image_pos: nn.Parameter | None = None
+        n_img_tokens = (cfg.image_size // 14) ** 2  # DINOv2 patch=14, CLS dropped
+        self._image_pos = nn.Parameter(torch.zeros(1, n_img_tokens, cfg.d_model))
+        nn.init.trunc_normal_(self._image_pos, std=0.02)
 
         # DETR-style learnable trajectory queries.
         self.queries = nn.Parameter(torch.zeros(cfg.num_queries, cfg.d_model))
@@ -392,12 +393,14 @@ class AlpaLiteStudent(nn.Module):
         )
 
     def _ensure_image_pos(self, n_tokens: int, device: torch.device, dtype: torch.dtype) -> None:
-        if self._image_pos is None or self._image_pos.shape[1] != n_tokens:
+        """Re-size _image_pos if the actual image produces a different number
+        of tokens than ``cfg.image_size`` would imply. No-op in the common
+        case (fixed-resolution inference).
+        """
+        if self._image_pos.shape[1] != n_tokens:
             pe = torch.zeros(1, n_tokens, self.cfg.d_model, device=device, dtype=dtype)
             nn.init.trunc_normal_(pe, std=0.02)
-            # Register as a buffer so checkpointing works without surprise.
             self._image_pos = nn.Parameter(pe)
-            self.register_parameter("_image_pos_param", self._image_pos)
 
     def forward(
         self,
@@ -449,3 +452,26 @@ class AlpaLiteStudent(nn.Module):
 def build_student(cfg: StudentConfig) -> AlpaLiteStudent:
     model = AlpaLiteStudent(cfg)
     return model
+
+
+def load_student_checkpoint(
+    model: AlpaLiteStudent,
+    state_dict: dict[str, torch.Tensor],
+    strict: bool = True,
+) -> tuple[list[str], list[str]]:
+    """Load a student state dict, transparently fixing legacy keys.
+
+    Older checkpoints (pre fix) saved the image positional embedding under
+    BOTH ``_image_pos`` and ``_image_pos_param`` due to a redundant
+    ``register_parameter`` call. Both pointed at the same tensor, so we
+    drop the duplicate before loading.
+
+    Returns the underlying ``(missing_keys, unexpected_keys)`` from
+    ``Module.load_state_dict``.
+    """
+    state_dict = dict(state_dict)
+    legacy = state_dict.pop("_image_pos_param", None)
+    if legacy is not None and "_image_pos" not in state_dict:
+        state_dict["_image_pos"] = legacy
+    result = model.load_state_dict(state_dict, strict=strict)
+    return list(result.missing_keys), list(result.unexpected_keys)

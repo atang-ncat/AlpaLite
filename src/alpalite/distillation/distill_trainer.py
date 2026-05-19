@@ -361,10 +361,11 @@ class StudentTrainer:
         return ckpt_dir
 
     def load_checkpoint(self, ckpt_dir: str | Path) -> None:
+        from alpalite.distillation.student_model import load_student_checkpoint
+
         ckpt_dir = Path(ckpt_dir)
-        self.model_unwrapped.load_state_dict(
-            torch.load(ckpt_dir / "model.pt", map_location=self.device)
-        )
+        state = torch.load(ckpt_dir / "model.pt", map_location=self.device)
+        load_student_checkpoint(self.model_unwrapped, state, strict=True)
         if (ckpt_dir / "optimizer.pt").exists():
             self.optimizer.load_state_dict(
                 torch.load(ckpt_dir / "optimizer.pt", map_location=self.device)
